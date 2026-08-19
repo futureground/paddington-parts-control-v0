@@ -9,9 +9,10 @@
     "test": "node --test --test-reporter=spec --no-warnings=ExperimentalWarning test/server.test.js"
   },
   "dependencies": {
+    "express": "^5.1.0",
     "qrcode": "1.5.4"
   },
   "engines": {
-    "node": ">=22.5"
+    "node": "22.x"
   }
 }

@@ -63,6 +63,7 @@ function renderOverview() {
   pageTitle.textContent = "Critical inventory"; const { metrics } = state.dashboard;
   app.innerHTML = `
     <section class="notice"><strong>Prototype seed data</strong><span>Validate the controlled part list, physical counts and kit contents with Engineering before cutover.</span></section>
+    ${state.config.persistence === "ephemeral-demo" ? `<section class="notice"><strong>Public demo mode</strong><span>Changes can reset when the Vercel function restarts. Connect a persistent database before operational use.</span></section>` : ""}
     <section class="metrics">
       <article class="metric danger"><span>A-critical kit stockouts</span><strong>${metrics.critical_stockouts}</strong></article>
       <article class="metric"><span>Inventory accuracy</span><strong>${(metrics.inventory_accuracy * 100).toFixed(1)}%</strong></article>

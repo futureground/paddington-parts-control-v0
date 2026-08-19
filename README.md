@@ -15,6 +15,12 @@ npm start
 
 Open [http://127.0.0.1:3210](http://127.0.0.1:3210).
 
+## Vercel demo deployment
+
+The server exports an Express application that Vercel runs as a single Node.js Function. Vercel serves the files in `public/` from its CDN and uses a SQLite database in writable `/tmp` for the interactive demo.
+
+Because `/tmp` is scratch storage, changes made to a Vercel deployment can reset on a cold start and are not guaranteed to be shared across function instances. This is suitable for demonstrating the workflows, not for operational inventory. Connect a persistent Postgres database before production use.
+
 ## What the prototype demonstrates
 
 - Part master with criticality, revision, supplier lead time, cost, compatibility and reorder point

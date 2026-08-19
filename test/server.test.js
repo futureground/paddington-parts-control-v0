@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { createApp } from "../server.js";
 
-let server; let base;
-before(async () => { ({ server } = createApp({ dbPath: ":memory:" })); server.keepAliveTimeout = 1; await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); }); base = `http://127.0.0.1:${server.address().port}`; });
-after(async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); });
+process.env.INVENTORY_DB_PATH = ":memory:";
+const { createApp } = await import("../server.js");
+
+let server; let store; let base;
+before(async () => { const created = createApp({ dbPath: ":memory:" }); store = created.store; server = created.app.listen(0, "127.0.0.1"); server.keepAliveTimeout = 1; await new Promise((resolve, reject) => { server.once("error", reject); server.once("listening", resolve); }); base = `http://127.0.0.1:${server.address().port}`; });
+after(async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); store.close(); });
 async function get(path) { const response = await fetch(`${base}${path}`); assert.equal(response.status, 200); return response.json(); }
 async function post(path, body, status = 201) { const response = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); assert.equal(response.status, status); return response.json(); }
 
