@@ -3,6 +3,12 @@ data/*.db
 data/*.db-shm
 data/*.db-wal
 .playwright-cli/
-output/
+output/*
+!output/playwright/
+output/playwright/*
+!output/playwright/location-first-overview.png
+!output/playwright/site-3-before-transfer.png
+!output/playwright/site-3-after-transfer.png
+!output/playwright/pdr-047-after-replacement.png
 .DS_Store
 .vercel

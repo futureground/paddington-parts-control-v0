@@ -1,159 +1,579 @@
-const state = { view: "overview", config: null, dashboard: null, parts: [], kits: [], locations: [], robots: [], serials: [], movements: [] };
+const state = {
+  view: "overview",
+  config: null,
+  dashboard: null,
+  parts: [],
+  locations: [],
+  robots: [],
+  serials: [],
+  movements: [],
+  partRows: null,
+  robotRows: null,
+  partFilters: { q: "", criticality: "", risk: "" },
+  robotFilters: { q: "", site_id: "" },
+};
+
 const app = document.querySelector("#app");
 const pageTitle = document.querySelector("#page-title");
-const money = (pence) => new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP", maximumFractionDigits: 0 }).format((pence || 0) / 100);
-const date = (value) => new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
-const esc = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#039;");
+const detailDialog = document.querySelector("#detail-dialog");
+const detailContent = document.querySelector("#detail-content");
+const validViews = ["overview", "locations", "parts", "robots", "movements"];
 
-async function api(path, options) {
-  const response = await fetch(path, { headers: { "content-type": "application/json", ...(options?.headers || {}) }, ...options });
-  const body = await response.json(); if (!response.ok) throw new Error(body.error || "Request failed"); return body;
+const esc = (value) => String(value ?? "")
+  .replaceAll("&", "&amp;")
+  .replaceAll("<", "&lt;")
+  .replaceAll(">", "&gt;")
+  .replaceAll('"', "&quot;")
+  .replaceAll("'", "&#039;");
+
+const date = (value) => new Intl.DateTimeFormat("en-GB", {
+  dateStyle: "medium",
+  timeStyle: "short",
+}).format(new Date(value));
+
+const shortLocation = (locationId) => {
+  if (locationId === "HQ") return "HQ";
+  if (locationId === "QUARANTINE") return "Quarantine";
+  return `Site ${Number(locationId?.split("-")[1])}`;
+};
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    headers: { "content-type": "application/json", ...(options.headers || {}) },
+  });
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error || "Request failed");
+  return body;
 }
 
-function badge(value, tone) { return `<span class="badge ${tone || ""}">${esc(value)}</span>`; }
-function criticality(value) { return badge(`Criticality ${value}`, value === "A" ? "bad" : value === "B" ? "warn" : "neutral"); }
-function showToast(message) { const toast = document.querySelector("#toast"); toast.textContent = message; toast.classList.add("show"); setTimeout(() => toast.classList.remove("show"), 2600); }
+function badge(value, tone = "neutral") {
+  return `<span class="badge ${tone}">${esc(value)}</span>`;
+}
+
+function statusBadge(status) {
+  const tone = status === "Healthy" || status === "Available" || status === "Installed"
+    ? "good"
+    : status === "Low"
+      ? "warn"
+      : "bad";
+  return badge(status, tone);
+}
+
+function criticality(value) {
+  return badge(`Criticality ${value}`, value === "A" ? "bad" : value === "B" ? "warn" : "neutral");
+}
+
+function plural(count, singular, pluralValue = `${singular}s`) {
+  return `${count} ${count === 1 ? singular : pluralValue}`;
+}
+
+function showToast(message) {
+  const toast = document.querySelector("#toast");
+  toast.textContent = message;
+  toast.classList.add("show");
+  window.setTimeout(() => toast.classList.remove("show"), 3000);
+}
+
+function showLoading() {
+  return `<section class="loading" aria-label="Loading"><span></span><span></span><span></span></section>`;
+}
+
+function showEmpty(title, message) {
+  return `<section class="empty"><h2>${esc(title)}</h2><p>${esc(message)}</p></section>`;
+}
 
 async function refresh() {
-  [state.dashboard, state.parts, state.kits, state.movements, state.serials] = await Promise.all([
-    api("/api/dashboard"), api("/api/parts"), api("/api/kits"), api("/api/movements?limit=100"), api("/api/serials"),
+  [state.dashboard, state.parts, state.locations, state.robots, state.serials, state.movements] = await Promise.all([
+    api("/api/dashboard"),
+    api("/api/parts"),
+    api("/api/locations"),
+    api("/api/robots"),
+    api("/api/serials"),
+    api("/api/movements?limit=150"),
   ]);
+  state.partRows = null;
+  state.robotRows = null;
 }
 
 async function init() {
   try {
-    [state.config, state.locations, state.robots] = await Promise.all([api("/api/config"), api("/api/locations"), api("/api/robots")]);
-    await refresh(); populateForms(); render();
+    state.config = await api("/api/config");
+    await refresh();
+    populateForms();
+    render();
     const params = new URLSearchParams(location.search);
-    if (params.get("kit")) openKit(params.get("kit"));
-    if (params.get("part")) openPart(params.get("part"));
-    if (params.get("action") === "replace") openReplace(params.get("robot"));
-  } catch (error) { app.innerHTML = `<section class="empty"><h2>Parts Control could not load</h2><p>${esc(error.message)}</p><button class="button button-primary" onclick="location.reload()">Retry</button></section>`; }
+    if (params.get("location")) await openLocation(params.get("location"));
+    if (params.get("part")) await openPart(params.get("part"));
+    if (params.get("robot")) await openRobot(params.get("robot"));
+    if (params.get("action") === "replace") openReplace(params.get("robot") || "");
+  } catch (error) {
+    app.innerHTML = `<section class="empty"><h2>Parts Control could not load</h2><p>${esc(error.message)}</p><button class="button button-primary" onclick="location.reload()">Retry</button></section>`;
+  }
+}
+
+function stockLocations() {
+  return state.locations.filter((locationItem) => state.config.stock_locations.includes(locationItem.location_id));
 }
 
 function populateForms() {
-  document.querySelector("#pack-kit").innerHTML = state.kits.map((kit) => `<option value="${kit.kit_id}">${kit.kit_id} · ${esc(kit.name)}</option>`).join("");
-  document.querySelector("#pack-part").innerHTML = state.parts.filter((part) => part.bucket === "Deployment spares").map((part) => `<option value="${part.part_id}">${part.part_id} · ${esc(part.description)} ${part.revision}</option>`).join("");
-  document.querySelector("#replace-robot").innerHTML = `<option value="">Select robot</option>${state.robots.map((robot) => `<option value="${robot.robot_id}">${robot.robot_id} · ${robot.robot_version} · ${robot.site_id}</option>`).join("")}`;
-  updateSerialOptions();
+  const partOptions = state.parts.map((part) => `<option value="${part.part_id}">${part.part_id} | ${esc(part.description)} ${part.revision}</option>`).join("");
+  document.querySelector("#transfer-part").innerHTML = partOptions;
+  const locationOptions = stockLocations().map((locationItem) => `<option value="${locationItem.location_id}">${locationItem.location_id} | ${esc(locationItem.name)}</option>`).join("");
+  document.querySelector("#transfer-from").innerHTML = locationOptions;
+  document.querySelector("#transfer-to").innerHTML = locationOptions;
+  document.querySelector("#replace-robot").innerHTML = `<option value="">Select robot</option>${state.robots.map((robot) => `<option value="${robot.robot_id}">${robot.robot_id} | ${shortLocation(robot.site_id)}</option>`).join("")}`;
+  updateTransferFields();
+  updateReplacementOptions();
 }
 
-function updateSerialOptions(robotId = "", failedSerial = "") {
-  const installed = state.serials.filter((serial) => serial.status === "Installed" && (!robotId || serial.robot_id === robotId));
+function updateTransferFields() {
+  const partId = document.querySelector("#transfer-part").value;
+  const source = document.querySelector("#transfer-from").value;
+  const part = state.parts.find((item) => item.part_id === partId);
+  const field = document.querySelector("#transfer-serial-field");
+  const select = document.querySelector("#transfer-serial");
+  const quantity = document.querySelector("#transfer-quantity");
+  field.hidden = !part?.serialized;
+  select.required = Boolean(part?.serialized);
+  quantity.readOnly = Boolean(part?.serialized);
+  if (part?.serialized) {
+    quantity.value = "1";
+    const available = state.serials.filter((serial) => serial.part_id === partId && serial.location_id === source && serial.status === "Available");
+    select.innerHTML = `<option value="">Select serial</option>${available.map((serial) => `<option value="${serial.serial_no}">${serial.serial_no}</option>`).join("")}`;
+  } else {
+    select.innerHTML = "";
+  }
+}
+
+function updateReplacementOptions(preferredFailed = "") {
+  const robotId = document.querySelector("#replace-robot").value;
   const failedSelect = document.querySelector("#failed-serial");
-  failedSelect.innerHTML = `<option value="">Select installed component</option>${installed.map((serial) => `<option value="${serial.serial_no}">${serial.serial_no} · ${esc(serial.description)} ${serial.revision}</option>`).join("")}`;
-  if (failedSerial && installed.some((serial) => serial.serial_no === failedSerial)) failedSelect.value = failedSerial;
-  const failed = state.serials.find((serial) => serial.serial_no === failedSerial);
+  const replacementSelect = document.querySelector("#replacement-serial");
+  const help = document.querySelector("#replacement-help");
+  const installed = robotId ? state.serials.filter((serial) => serial.status === "Installed" && serial.robot_id === robotId) : [];
+  const currentFailed = preferredFailed || failedSelect.value;
+  failedSelect.innerHTML = `<option value="">Select installed component</option>${installed.map((serial) => `<option value="${serial.serial_no}">${serial.serial_no} | ${esc(serial.description)} ${serial.revision}</option>`).join("")}`;
+  if (installed.some((serial) => serial.serial_no === currentFailed)) failedSelect.value = currentFailed;
+  const failed = state.serials.find((serial) => serial.serial_no === failedSelect.value);
   const robot = state.robots.find((item) => item.robot_id === robotId);
-  const available = state.serials.filter((serial) => serial.status === "Available"
-    && (!failed || serial.family_code === failed.family_code)
-    && (!robot || ["Universal", robot.robot_version].includes(serial.compatible_robot)));
-  document.querySelector("#replacement-serial").innerHTML = `<option value="">Select available replacement</option>${available.map((serial) => `<option value="${serial.serial_no}">${serial.serial_no} · ${esc(serial.description)} ${serial.revision} · ${serial.location_id}</option>`).join("")}`;
+  const available = failed && robot
+    ? state.serials.filter((serial) => serial.part_id === failed.part_id && serial.status === "Available" && serial.location_id === robot.site_id)
+    : [];
+  replacementSelect.innerHTML = `<option value="">${failed ? "Select same-site replacement" : "Choose the failed component first"}</option>${available.map((serial) => `<option value="${serial.serial_no}">${serial.serial_no} | ${shortLocation(serial.location_id)}</option>`).join("")}`;
+  help.textContent = failed && robot
+    ? available.length ? `Showing available ${failed.description.toLowerCase()} spares at ${shortLocation(robot.site_id)}.` : `No matching spare is available at ${shortLocation(robot.site_id)}. Move one there first.`
+    : "Choose the failed component first.";
 }
 
 function render() {
   document.querySelectorAll(".nav-item").forEach((button) => button.classList.toggle("is-active", button.dataset.view === state.view));
   if (state.view === "overview") renderOverview();
-  if (state.view === "kits") renderKits();
+  if (state.view === "locations") renderLocations();
   if (state.view === "parts") renderParts();
+  if (state.view === "robots") renderRobots();
   if (state.view === "movements") renderMovements();
 }
 
 function renderOverview() {
-  pageTitle.textContent = "Critical inventory"; const { metrics } = state.dashboard;
+  pageTitle.textContent = "Inventory overview";
+  const { metrics, shortage_risks: risks, location_summary: locations, top_failures: failures } = state.dashboard;
   app.innerHTML = `
-    <section class="notice"><strong>Prototype seed data</strong><span>Validate the controlled part list, physical counts and kit contents with Engineering before cutover.</span></section>
-    ${state.config.persistence === "ephemeral-demo" ? `<section class="notice"><strong>Public demo mode</strong><span>Changes can reset when the Vercel function restarts. Connect a persistent database before operational use.</span></section>` : ""}
-    <section class="metrics">
-      <article class="metric danger"><span>A-critical kit stockouts</span><strong>${metrics.critical_stockouts}</strong></article>
-      <article class="metric"><span>Inventory accuracy</span><strong>${(metrics.inventory_accuracy * 100).toFixed(1)}%</strong></article>
-      <article class="metric warning"><span>Critical parts below reorder</span><strong>${metrics.below_reorder}</strong></article>
-      <article class="metric"><span>Missing-part interventions</span><strong>${metrics.missing_interventions}</strong></article>
-      <article class="metric"><span>Inventory value</span><strong>${money(metrics.inventory_value_pence)}</strong></article>
-      <article class="metric"><span>Controlled parts</span><strong>${state.parts.length}</strong></article>
+    <section class="notice">
+      <strong>Prototype seed data</strong>
+      <span>Thirteen operational part types, 100 identical robots, HQ and five customer sites.</span>
     </section>
-    <section class="dashboard-grid">
-      <article class="panel kit-hero">
-        <div class="panel-head"><div><h2>Field kits</h2><p>The van does not leave with a red A-critical line.</p></div><button class="text-button" data-view="kits">Open all kits</button></div>
-        <div class="kit-strip">${state.kits.map((kit) => `<button data-kit="${kit.kit_id}" class="kit-summary ${kit.ready ? "ready" : "blocked"}"><span>${kit.kit_id}</span><strong>${kit.ready ? "Ready" : "Blocked"}</strong><small>${kit.a_missing ? `${kit.a_missing} A-critical missing` : `${kit.required_lines} required lines present`}</small></button>`).join("")}</div>
+    ${state.config.persistence === "ephemeral-demo" ? `<section class="notice notice-neutral"><strong>Public demo mode</strong><span>Changes can reset when the server restarts. Production needs persistent storage.</span></section>` : ""}
+    <section class="decision-intro">
+      <div><p class="kicker">The operating questions</p><h2>Stock, location, assignment, shortages and failures</h2></div>
+      <span>${metrics.controlled_parts} controlled part types</span>
+    </section>
+    <section class="metrics metrics-four">
+      <article class="metric"><span>Available spares</span><strong>${metrics.available_spares}</strong><small>HQ and five sites</small></article>
+      <article class="metric warning"><span>Low-stock alerts</span><strong>${metrics.low_stock_alerts}</strong><small>Local and company policies</small></article>
+      <article class="metric danger"><span>Quarantined units</span><strong>${metrics.quarantined_units}</strong><small>Unavailable for reuse</small></article>
+      <article class="metric"><span>Serial assignments</span><strong>${metrics.serialized_assignments}</strong><small>Installed on named robots</small></article>
+    </section>
+    <section class="overview-grid">
+      <article class="panel risk-panel">
+        <div class="panel-head"><div><h2>What are we about to run out of?</h2><p>Location shortages and company-wide exposure are shown separately.</p></div><strong>${risks.length}</strong></div>
+        <div class="risk-list">
+          ${risks.map((risk) => `<button data-part="${risk.part_id}">
+            <span class="risk-state">${statusBadge(risk.status)}</span>
+            <span class="risk-copy"><strong>${esc(risk.description)} ${risk.revision}</strong><small>${risk.scope === "Company" ? "Company total" : esc(risk.location_name)} | ${risk.lead_time_days}-day lead time</small></span>
+            <span class="risk-number"><b>${risk.available}</b><small>minimum ${risk.minimum_qty}</small></span>
+          </button>`).join("") || showEmpty("No stock risks", "Every controlled part is at or above its minimum.")}
+        </div>
       </article>
-      <article class="panel">
-        <div class="panel-head"><div><h2>Below reorder point</h2><p>Lead-time risk, not a forecast.</p></div><strong>${state.dashboard.reorder_risks.length}</strong></div>
-        <div class="risk-list">${state.dashboard.reorder_risks.slice(0, 7).map((part) => `<button data-part="${part.part_id}"><span>${criticality(part.criticality)}<strong>${esc(part.description)} ${part.revision}</strong><small>${part.part_id} · ${part.lead_time_days} day lead</small></span><span><b>${part.available}</b> / ${part.reorder_point}</span></button>`).join("")}</div>
+      <article class="panel location-panel">
+        <div class="panel-head"><div><h2>Where are the spares?</h2><p>Open any location to see its stock and assigned robots.</p></div></div>
+        <div class="location-list">${locations.map((locationItem) => `<button data-location="${locationItem.location_id}">
+          <span><strong>${esc(locationItem.name)}</strong><small>${locationItem.location_id}${locationItem.robot_count ? ` | ${locationItem.robot_count} robots` : ""}</small></span>
+          <span><b>${locationItem.available_units}</b><small>${locationItem.low_stock_lines ? `${locationItem.low_stock_lines} alert` : "No alerts"}</small></span>
+        </button>`).join("")}</div>
       </article>
-      <article class="panel">
-        <div class="panel-head"><div><h2>Top failed components</h2><p>Field incidents feeding Engineering.</p></div></div>
-        <div class="failure-list">${state.dashboard.top_failures.map((part, index) => `<button data-part="${part.part_id}"><span class="rank">${index + 1}</span><span><strong>${esc(part.description)} ${part.revision}</strong><small>${part.part_id}</small></span><b>${part.failures}</b></button>`).join("")}</div>
+      <article class="panel failure-panel">
+        <div class="panel-head"><div><h2>Top failed components</h2><p>Counts are recorded failure events, not failure rates.</p></div></div>
+        <div class="failure-list">${failures.map((part, index) => `<button data-part="${part.part_id}">
+          <span class="rank">${index + 1}</span>
+          <span><strong>${esc(part.description)} ${part.revision}</strong><small>${plural(part.affected_robots, "robot")} across ${plural(part.affected_sites, "site")}</small></span>
+          <b>${part.failures}</b>
+        </button>`).join("")}</div>
       </article>
     </section>`;
 }
 
-function renderKits() {
-  pageTitle.textContent = "Field kits";
-  app.innerHTML = `<section class="section-intro"><div><h2>Make the field kit the hero</h2><p>Open a kit, resolve every red A-critical line, then release it for deployment.</p></div><button class="button button-primary" id="pack-kit-button">Move kit stock</button></section><section class="kits-grid">${state.kits.map((kit) => `<article class="kit-card ${kit.ready ? "ready" : "blocked"}"><div class="kit-card-top"><span>${kit.kit_id}</span>${badge(kit.ready ? "Ready" : "Blocked", kit.ready ? "good" : "bad")}</div><h2>${esc(kit.name)}</h2><p>${kit.robot_version} · Assigned ${kit.assigned_site}</p><dl><div><dt>Required lines</dt><dd>${kit.required_lines}</dd></div><div><dt>Missing</dt><dd>${kit.missing_lines}</dd></div><div><dt>A-critical missing</dt><dd>${kit.a_missing}</dd></div></dl><button class="button button-secondary" data-kit="${kit.kit_id}">Inspect kit</button></article>`).join("")}</section>`;
+function renderLocations() {
+  pageTitle.textContent = "Stock by location";
+  const stock = stockLocations();
+  const quarantine = state.locations.find((locationItem) => locationItem.location_id === "QUARANTINE");
+  app.innerHTML = `
+    <section class="section-intro">
+      <div><h2>Six places that hold usable stock</h2><p>HQ and each site have their own minimum levels. Robot assignments sit inside the five sites.</p></div>
+      <button class="button button-primary" data-open-transfer>Move stock</button>
+    </section>
+    <section class="locations-grid">${stock.map((locationItem) => `<article class="location-card ${locationItem.low_stock_lines ? "has-risk" : ""}">
+      <div class="location-card-head"><span>${locationItem.location_id}</span>${locationItem.low_stock_lines ? badge(`${locationItem.low_stock_lines} alert`, "bad") : badge("Healthy", "good")}</div>
+      <h2>${esc(locationItem.name)}</h2>
+      <dl>
+        <div><dt>Available spares</dt><dd>${locationItem.available_units}</dd></div>
+        <div><dt>Robots</dt><dd>${locationItem.robot_count}</dd></div>
+        <div><dt>Installed serials</dt><dd>${locationItem.installed_serials}</dd></div>
+      </dl>
+      <button class="button button-secondary" data-location="${locationItem.location_id}">Inspect location</button>
+    </article>`).join("")}</section>
+    <section class="quarantine-strip">
+      <div><span>Do-not-use stock</span><strong>${quarantine.quarantine_units} units in quarantine</strong><p>Failed parts remain physically separate from usable stock.</p></div>
+      <button class="button button-secondary" data-location="QUARANTINE">Inspect quarantine</button>
+    </section>`;
 }
 
-function renderParts(filters = {}) {
-  pageTitle.textContent = "Controlled parts"; const rows = filters.rows || state.parts;
-  app.innerHTML = `<section class="panel table-panel"><div class="toolbar"><label>Search<input id="part-search" type="search" placeholder="Part ID, description or family" value="${esc(filters.q || "")}" /></label><label>Criticality<select id="criticality-filter"><option value="">All</option>${state.config.criticalities.map((value) => `<option ${filters.criticality === value ? "selected" : ""}>${value}</option>`).join("")}</select></label><label>Inventory bucket<select id="bucket-filter"><option value="">All</option>${state.config.buckets.map((value) => `<option ${filters.bucket === value ? "selected" : ""}>${value}</option>`).join("")}</select></label></div><div class="table-scroll"><table><thead><tr><th>Part</th><th>Bucket</th><th>Criticality</th><th>Compatible robot</th><th>Available</th><th>Reorder</th><th>Lead time</th><th>Failures</th></tr></thead><tbody>${rows.map((part) => `<tr tabindex="0" data-part="${part.part_id}"><td><strong>${esc(part.description)} ${part.revision}</strong><small>${part.part_id}</small></td><td>${esc(part.bucket)}</td><td>${criticality(part.criticality)}</td><td>${part.compatible_robot}</td><td class="number ${part.available_qty < part.reorder_point ? "low" : ""}">${part.available_qty}</td><td class="number">${part.reorder_point}</td><td>${part.lead_time_days} days</td><td class="number">${part.failures}</td></tr>`).join("")}</tbody></table></div><div class="table-foot">${rows.length} controlled part revisions</div></section>`;
+function renderParts() {
+  pageTitle.textContent = "Controlled parts";
+  const rows = state.partRows || state.parts;
+  app.innerHTML = `
+    <section class="panel table-panel">
+      <div class="toolbar toolbar-parts">
+        <label>Search<input id="part-search" type="search" placeholder="Part ID, description or family" value="${esc(state.partFilters.q)}" /></label>
+        <label>Criticality<select id="criticality-filter"><option value="">All criticalities</option>${state.config.criticalities.map((value) => `<option value="${value}" ${state.partFilters.criticality === value ? "selected" : ""}>Criticality ${value}</option>`).join("")}</select></label>
+        <label>Stock state<select id="risk-filter"><option value="">All parts</option><option value="true" ${state.partFilters.risk === "true" ? "selected" : ""}>Needs attention</option></select></label>
+      </div>
+      <div class="table-scroll"><table class="parts-table"><thead><tr><th>Part</th><th>Tracking</th>${stockLocations().map((locationItem) => `<th class="number">${shortLocation(locationItem.location_id)}</th>`).join("")}<th class="number">Total</th><th class="number">Company min</th><th>Status</th><th class="number">Failures</th></tr></thead><tbody>
+        ${rows.map((part) => `<tr tabindex="0" data-part="${part.part_id}">
+          <td><strong>${esc(part.description)} ${part.revision}</strong><small>${part.part_id} | ${part.lead_time_days}-day lead</small></td>
+          <td>${criticality(part.criticality)}<small>${part.serialized ? "Serial tracked" : "Quantity tracked"}</small></td>
+          ${stockLocations().map((locationItem) => {
+            const balance = part.location_balances[locationItem.location_id];
+            return `<td class="number ${balance.status !== "Healthy" ? "low" : ""}">${balance.available_qty}<small>min ${balance.minimum_qty}</small></td>`;
+          }).join("")}
+          <td class="number"><strong>${part.available_qty}</strong></td>
+          <td class="number">${part.company_minimum}</td>
+          <td>${statusBadge(part.company_status)}</td>
+          <td class="number">${part.failures}</td>
+        </tr>`).join("")}
+      </tbody></table></div>
+      <div class="table-foot">${rows.length} operational part types</div>
+    </section>`;
+}
+
+function renderRobots() {
+  pageTitle.textContent = "Robot assignments";
+  const rows = state.robotRows || state.robots;
+  app.innerHTML = `
+    <section class="section-intro">
+      <div><h2>100 identical robots across five sites</h2><p>Only selected serial-tracked components are assigned to individual robots.</p></div>
+      <button class="button button-secondary" data-robot="PDR-047">Open PDR-047</button>
+    </section>
+    <section class="panel table-panel">
+      <div class="toolbar toolbar-robots">
+        <label>Search<input id="robot-search" type="search" placeholder="Robot ID" value="${esc(state.robotFilters.q)}" /></label>
+        <label>Site<select id="robot-site-filter"><option value="">All sites</option>${stockLocations().filter((locationItem) => locationItem.location_type === "Customer site").map((locationItem) => `<option value="${locationItem.location_id}" ${state.robotFilters.site_id === locationItem.location_id ? "selected" : ""}>${esc(locationItem.name)}</option>`).join("")}</select></label>
+      </div>
+      <div class="table-scroll"><table><thead><tr><th>Robot</th><th>Current site</th><th class="number">Installed tracked components</th><th>Assignment</th></tr></thead><tbody>
+        ${rows.map((robot) => `<tr tabindex="0" data-robot="${robot.robot_id}"><td><strong>${robot.robot_id}</strong><small>Identical fleet configuration</small></td><td>${esc(robot.site_name)}<small>${robot.site_id}</small></td><td class="number"><strong>${robot.installed_serials}</strong></td><td>${robot.installed_serials ? badge("Tracked assignments", "good") : badge("Site only", "neutral")}</td></tr>`).join("")}
+      </tbody></table></div>
+      <div class="table-foot">${rows.length} robots shown</div>
+    </section>`;
+}
+
+function movementTarget(move) {
+  if (move.action === "Replacement installed" && move.robot_id) return `${shortLocation(move.from_location)} → ${move.robot_id}`;
+  return `${move.from_location ? shortLocation(move.from_location) : "Not recorded"} → ${move.to_location ? shortLocation(move.to_location) : "Not recorded"}`;
+}
+
+function movementRows(movements) {
+  return movements.map((move) => `<tr>
+    <td>${date(move.timestamp)}<small>${move.movement_id}</small></td>
+    <td>${badge(move.action, move.action === "Failed removal" ? "bad" : move.action === "Replacement installed" ? "good" : "neutral")}${move.incident_ref ? `<small>${move.incident_ref}</small>` : ""}</td>
+    <td><strong>${esc(move.description || move.part_id)} ${move.revision || ""}</strong><small>${move.part_id}${move.serial_no ? ` | ${move.serial_no}` : ` | quantity ${move.quantity}`}</small></td>
+    <td>${movementTarget(move)}${move.site_id ? `<small>${move.site_id}</small>` : ""}</td>
+    <td>${move.robot_id || "Not assigned"}</td>
+    <td>${esc(move.person)}<small>${esc(move.reason)}${move.symptom ? ` | ${esc(move.symptom)}` : ""}</small></td>
+  </tr>`).join("");
 }
 
 function renderMovements() {
-  pageTitle.textContent = "Movements and incidents";
-  app.innerHTML = `<section class="section-intro"><div><h2>One append-only operational record</h2><p>Every meaningful movement, failure and quarantine action remains attributable.</p></div><div><button class="button button-secondary" id="movement-replace">Replace failed part</button> <button class="button button-primary" id="movement-pack">Move kit stock</button></div></section><section class="panel table-panel"><div class="table-scroll"><table><thead><tr><th>Time</th><th>Action</th><th>Part</th><th>From → To</th><th>Robot / site</th><th>Person</th><th>Reason</th></tr></thead><tbody>${state.movements.map((move) => `<tr><td>${date(move.timestamp)}</td><td>${badge(move.action, move.action === "Failed removal" ? "bad" : "neutral")}</td><td><strong>${esc(move.description)} ${move.revision}</strong><small>${move.part_id}${move.serial_no ? ` · ${move.serial_no}` : ""}</small></td><td>${move.from_location || "—"} → ${move.to_location || "—"}</td><td>${move.robot_id || move.site_id || "—"}</td><td>${esc(move.person)}</td><td>${esc(move.reason)}${move.symptom ? `<small>${esc(move.symptom)}</small>` : ""}</td></tr>`).join("")}</tbody></table></div></section>`;
+  pageTitle.textContent = "Movement history";
+  app.innerHTML = `
+    <section class="section-intro">
+      <div><h2>One attributable operational record</h2><p>Transfers, failed removals and installations remain linked to a person and reason.</p></div>
+      <div class="section-actions"><button class="button button-secondary" data-open-replace>Replace failed</button><button class="button button-primary" data-open-transfer>Move stock</button></div>
+    </section>
+    <section class="panel table-panel"><div class="table-scroll"><table class="movement-table"><thead><tr><th>Time</th><th>Action</th><th>Part</th><th>Movement</th><th>Robot</th><th>Recorded by</th></tr></thead><tbody>${movementRows(state.movements)}</tbody></table></div><div class="table-foot">${state.movements.length} recent records</div></section>`;
 }
 
-async function openKit(kitId) {
-  const dialog = document.querySelector("#kit-dialog"); const target = document.querySelector("#kit-detail");
-  dialog.showModal(); target.innerHTML = `<div class="loading"><span></span><span></span><span></span></div>`;
-  try { const kit = await api(`/api/kits/${kitId}`); target.innerHTML = `<div class="dialog-head"><div><p class="eyebrow">${kit.robot_version} · ${kit.assigned_site}</p><h2>${kit.kit_id} · ${esc(kit.name)}</h2></div><button type="button" class="close" data-close="kit-dialog">×</button></div><div class="kit-gate ${kit.ready ? "pass" : "fail"}"><strong>${kit.ready ? "Ready for deployment" : "Do not release this kit"}</strong><span>${kit.ready ? "All required A-critical lines are present." : `${kit.a_missing} A-critical line is missing. Resolve it consciously before the van leaves.`}</span></div><div class="kit-detail-grid"><section><table><thead><tr><th>Required part</th><th>Criticality</th><th>Required</th><th>In kit</th><th>Status</th></tr></thead><tbody>${kit.contents.map((row) => `<tr><td><strong>${esc(row.description)} ${row.revision}</strong><small>${row.part_id}</small></td><td>${criticality(row.criticality)}</td><td class="number">${row.required_qty}</td><td class="number">${row.in_kit_qty}</td><td>${badge(row.missing_qty ? `Missing ${row.missing_qty}` : "Present", row.missing_qty ? "bad" : "good")}</td></tr>`).join("")}</tbody></table></section><aside class="qr"><img src="/api/qr.png?entity=kit&id=${kit.kit_id}" alt="QR code for ${kit.kit_id}" /><strong>Scan the kit first</strong><p>Then scan or choose the part being added or returned.</p><button class="button button-primary" id="kit-pack" data-kit-id="${kit.kit_id}">Move stock</button></aside></div>`; }
-  catch (error) { target.innerHTML = `<section class="empty"><h2>Kit could not load</h2><p>${esc(error.message)}</p></section>`; }
+function openDetail(markup) {
+  detailContent.innerHTML = markup;
+  if (!detailDialog.open) detailDialog.showModal();
+}
+
+async function openLocation(locationId) {
+  openDetail(showLoading());
+  try {
+    const locationItem = await api(`/api/locations/${encodeURIComponent(locationId)}`);
+    const quarantine = locationItem.location_id === "QUARANTINE";
+    const risks = locationItem.balances.filter((row) => row.status !== "Healthy" && row.status !== "Quarantine").length;
+    openDetail(`
+      <div class="dialog-head"><div><p class="kicker">${esc(locationItem.location_type)}</p><h2>${esc(locationItem.name)}</h2><p>${locationItem.location_id}</p></div><button type="button" class="close" data-close="detail-dialog" aria-label="Close location detail">×</button></div>
+      <div class="detail-layout">
+        <section>
+          <div class="detail-metrics">
+            <div><span>${quarantine ? "Quarantined" : "Available spares"}</span><strong>${quarantine ? locationItem.quarantine_units : locationItem.available_units}</strong></div>
+            <div><span>Low-stock lines</span><strong>${quarantine ? 0 : risks}</strong></div>
+            <div><span>Robots</span><strong>${locationItem.robot_count}</strong></div>
+            <div><span>Installed serials</span><strong>${locationItem.installed_serials}</strong></div>
+          </div>
+          ${quarantine ? `<div class="safety-callout"><strong>Do not reuse these parts</strong><span>Quarantined units are excluded from every available-stock calculation.</span></div>` : ""}
+          <div class="subsection-head"><h3>${quarantine ? "Quarantined components" : "Stock against local minimum"}</h3>${!quarantine ? `<button class="text-button" data-open-transfer data-from="${locationItem.location_id}">Move from here</button>` : ""}</div>
+          <div class="table-scroll detail-table"><table><thead><tr><th>Part</th><th>Criticality</th><th class="number">${quarantine ? "Units" : "Available"}</th>${quarantine ? "" : `<th class="number">Minimum</th><th>Status</th>`}</tr></thead><tbody>
+            ${locationItem.balances.map((row) => `<tr tabindex="0" data-part="${row.part_id}"><td><strong>${esc(row.description)} ${row.revision}</strong><small>${row.part_id}</small></td><td>${criticality(row.criticality)}</td><td class="number ${row.status === "Stockout" ? "low" : ""}">${row.available_qty}</td>${quarantine ? "" : `<td class="number">${row.minimum_qty}</td><td>${statusBadge(row.status)}</td>`}</tr>`).join("")}
+          </tbody></table></div>
+          ${locationItem.robots.length ? `<div class="subsection-head"><h3>Robots at this site</h3><span>${locationItem.robots.length} assigned</span></div><div class="robot-grid">${locationItem.robots.map((robot) => `<button data-robot="${robot.robot_id}"><strong>${robot.robot_id}</strong><span>${robot.installed_serials} tracked components</span></button>`).join("")}</div>` : ""}
+        </section>
+        <aside class="detail-aside">
+          <div class="qr"><img src="/api/qr.png?entity=location&id=${encodeURIComponent(locationItem.location_id)}" alt="QR code for ${esc(locationItem.name)}" /><strong>Location QR</strong><p>Scanning opens this stock view.</p></div>
+          ${!quarantine ? `<button class="button button-primary button-block" data-open-transfer data-from="${locationItem.location_id}">Move stock</button>` : ""}
+        </aside>
+      </div>`);
+  } catch (error) {
+    openDetail(`<div class="dialog-head"><h2>Location could not load</h2><button type="button" class="close" data-close="detail-dialog">×</button></div>${showEmpty("Location unavailable", error.message)}`);
+  }
 }
 
 async function openPart(partId) {
-  const dialog = document.querySelector("#part-dialog"); const target = document.querySelector("#part-detail"); dialog.showModal(); target.innerHTML = `<div class="loading"><span></span><span></span><span></span></div>`;
-  try { const part = await api(`/api/parts/${encodeURIComponent(partId)}`); target.innerHTML = `<div class="dialog-head"><div><p class="eyebrow">${esc(part.bucket)} · ${esc(part.category)}</p><h2>${esc(part.description)} ${part.revision}</h2><p>${part.part_id}</p></div><button type="button" class="close" data-close="part-dialog">×</button></div><div class="part-summary"><div>${criticality(part.criticality)} ${badge(part.serialized ? "Serial tracked" : "Quantity tracked", "neutral")}</div><dl><div><dt>Available</dt><dd>${part.available_qty}</dd></div><div><dt>Reorder point</dt><dd>${part.reorder_point}</dd></div><div><dt>Lead time</dt><dd>${part.lead_time_days} days</dd></div><div><dt>Unit cost</dt><dd>${money(part.unit_cost_pence)}</dd></div><div><dt>Compatible</dt><dd>${part.compatible_robot}</dd></div><div><dt>Failures</dt><dd>${part.failures}</dd></div></dl></div><div class="part-columns"><section><h3>Physical balances</h3><div class="balance-list">${part.balances.map((row) => `<div><span><strong>${esc(row.location_name)}</strong><small>${row.status} · Counted ${row.counted_qty ?? "not counted"}</small></span><b>${row.system_qty}</b></div>`).join("")}</div></section><section><h3>Serialized components</h3>${part.serials.length ? `<div class="balance-list">${part.serials.map((serial) => `<div><span><strong>${serial.serial_no}</strong><small>${serial.status}${serial.robot_id ? ` · ${serial.robot_id}` : ` · ${serial.location_id}`}</small></span><b>${serial.failure_count} failures</b></div>`).join("")}</div>` : `<p class="muted">Tracked by quantity only.</p>`}</section></div>`; }
-  catch (error) { target.innerHTML = `<section class="empty"><h2>Part could not load</h2><p>${esc(error.message)}</p></section>`; }
+  openDetail(showLoading());
+  try {
+    const part = await api(`/api/parts/${encodeURIComponent(partId)}`);
+    openDetail(`
+      <div class="dialog-head"><div><p class="kicker">${esc(part.category)}</p><h2>${esc(part.description)} ${part.revision}</h2><p>${part.part_id}</p></div><button type="button" class="close" data-close="detail-dialog" aria-label="Close part detail">×</button></div>
+      <div class="detail-layout">
+        <section>
+          <div class="detail-metrics">
+            <div><span>Available</span><strong>${part.available_qty}</strong></div>
+            <div><span>Company minimum</span><strong>${part.company_minimum}</strong></div>
+            <div><span>Assigned</span><strong>${part.assigned_qty}</strong></div>
+            <div><span>Quarantined</span><strong>${part.quarantine_qty}</strong></div>
+          </div>
+          <div class="part-meta">${criticality(part.criticality)} ${badge(part.serialized ? "Serial tracked" : "Quantity tracked", "neutral")} ${statusBadge(part.company_status)}<span>${part.lead_time_days}-day lead time | ${esc(part.supplier)}</span></div>
+          <div class="subsection-head"><h3>Available stock by location</h3><button class="text-button" data-open-transfer data-part-id="${part.part_id}">Move this part</button></div>
+          <div class="balance-grid">${part.balances.map((balance) => `<button data-location="${balance.location_id}" class="balance-card ${balance.status !== "Healthy" ? "has-risk" : ""}"><span>${esc(balance.location_name)}</span><strong>${balance.available_qty}</strong><small>minimum ${balance.minimum_qty} | ${balance.status}</small></button>`).join("")}</div>
+          <div class="subsection-head"><h3>Serial assignments</h3><span>${part.serialized ? `${part.serials.length} records` : "Not individually tracked"}</span></div>
+          ${part.serialized ? `<div class="table-scroll detail-table"><table><thead><tr><th>Serial</th><th>Status</th><th>Physical location</th><th>Robot</th></tr></thead><tbody>${part.serials.map((serial) => `<tr><td><strong>${serial.serial_no}</strong><small>${serial.failure_count} recorded failures</small></td><td>${statusBadge(serial.status)}</td><td>${esc(serial.location_name)}</td><td>${serial.robot_id ? `<button class="row-link" data-robot="${serial.robot_id}">${serial.robot_id}</button>` : "Not assigned"}</td></tr>`).join("")}</tbody></table></div>` : `<p class="muted">This part is controlled by quantity at each location. Individual units do not receive serial assignments.</p>`}
+        </section>
+        <aside class="detail-aside">
+          <div class="qr"><img src="/api/qr.png?entity=part&id=${encodeURIComponent(part.part_id)}" alt="QR code for ${esc(part.description)}" /><strong>Part QR</strong><p>Scanning opens this part record.</p></div>
+          <button class="button button-primary button-block" data-open-transfer data-part-id="${part.part_id}">Move stock</button>
+        </aside>
+      </div>`);
+  } catch (error) {
+    openDetail(`<div class="dialog-head"><h2>Part could not load</h2><button type="button" class="close" data-close="detail-dialog">×</button></div>${showEmpty("Part unavailable", error.message)}`);
+  }
 }
 
-function openPack(kitId = "", partId = "") { const form = document.querySelector("#pack-form"); form.reset(); if (kitId) form.elements.kit_id.value = kitId; if (partId) form.elements.part_id.value = partId; document.querySelector("#pack-error").textContent = ""; document.querySelector("#pack-dialog").showModal(); }
-function openReplace(robotId = "") { const form = document.querySelector("#replace-form"); form.reset(); if (robotId) form.elements.robot_id.value = robotId; updateSerialOptions(robotId); document.querySelector("#replace-error").textContent = ""; document.querySelector("#replace-dialog").showModal(); }
+async function openRobot(robotId, result = null) {
+  openDetail(showLoading());
+  try {
+    const robot = await api(`/api/robots/${encodeURIComponent(robotId)}`);
+    openDetail(`
+      <div class="dialog-head"><div><p class="kicker">${esc(robot.site_name)}</p><h2>${robot.robot_id}</h2><p>Identical fleet configuration | ${robot.site_id}</p></div><button type="button" class="close" data-close="detail-dialog" aria-label="Close robot detail">×</button></div>
+      ${result ? `<div class="success-callout"><strong>Replacement recorded</strong><span>${esc(result.failed_serial)} is quarantined. ${esc(result.replacement_serial)} is now assigned to ${robot.robot_id}. Incident ${result.incident_ref} links both records.</span></div>` : ""}
+      <div class="detail-layout">
+        <section>
+          <div class="detail-metrics robot-metrics">
+            <div><span>Current site</span><strong>${shortLocation(robot.site_id)}</strong></div>
+            <div><span>Tracked components</span><strong>${robot.installed.length}</strong></div>
+          </div>
+          <div class="subsection-head"><h3>Installed serial-tracked components</h3><button class="text-button" data-open-replace data-robot-id="${robot.robot_id}">Replace failed component</button></div>
+          ${robot.installed.length ? `<div class="installed-list">${robot.installed.map((serial) => `<article><span>${criticality(serial.criticality)}<strong>${esc(serial.description)} ${serial.revision}</strong><small>${serial.serial_no} | installed ${date(serial.installed_at)}</small></span><button class="button button-secondary" data-open-replace data-robot-id="${robot.robot_id}" data-failed-serial="${serial.serial_no}">Replace</button></article>`).join("")}</div>` : showEmpty("No tracked assignments", "This robot has no individually tracked components in the seed data.")}
+          <div class="subsection-head"><h3>Robot movement history</h3><span>${robot.movements.length} records</span></div>
+          ${robot.movements.length ? `<div class="table-scroll detail-table"><table><thead><tr><th>Time</th><th>Action</th><th>Part</th><th>Incident</th></tr></thead><tbody>${robot.movements.map((move) => `<tr><td>${date(move.timestamp)}</td><td>${badge(move.action, move.action === "Failed removal" ? "bad" : "good")}</td><td><strong>${esc(move.description)} ${move.revision}</strong><small>${move.serial_no || `quantity ${move.quantity}`}</small></td><td>${move.incident_ref || "Not linked"}</td></tr>`).join("")}</tbody></table></div>` : ""}
+        </section>
+        <aside class="detail-aside">
+          <div class="qr"><img src="/api/qr.png?entity=robot&id=${encodeURIComponent(robot.robot_id)}" alt="QR code for ${robot.robot_id}" /><strong>Robot QR</strong><p>Scanning opens assignments and repair actions.</p></div>
+          <button class="button button-danger button-block" data-open-replace data-robot-id="${robot.robot_id}">Replace failed</button>
+        </aside>
+      </div>`);
+  } catch (error) {
+    openDetail(`<div class="dialog-head"><h2>Robot could not load</h2><button type="button" class="close" data-close="detail-dialog">×</button></div>${showEmpty("Robot unavailable", error.message)}`);
+  }
+}
+
+function openTransfer({ partId = "", from = "HQ", to = "SITE-03" } = {}) {
+  const form = document.querySelector("#transfer-form");
+  form.reset();
+  document.querySelector("#transfer-error").textContent = "";
+  if (partId && state.parts.some((part) => part.part_id === partId)) form.elements.part_id.value = partId;
+  form.elements.from_location.value = state.config.stock_locations.includes(from) ? from : "HQ";
+  form.elements.to_location.value = state.config.stock_locations.includes(to) ? to : from === "HQ" ? "SITE-03" : "HQ";
+  if (form.elements.from_location.value === form.elements.to_location.value) form.elements.to_location.value = from === "HQ" ? "SITE-03" : "HQ";
+  updateTransferFields();
+  document.querySelector("#transfer-dialog").showModal();
+}
+
+function openReplace(robotId = "", failedSerial = "") {
+  const form = document.querySelector("#replace-form");
+  form.reset();
+  document.querySelector("#replace-error").textContent = "";
+  if (robotId && state.robots.some((robot) => robot.robot_id === robotId)) form.elements.robot_id.value = robotId;
+  updateReplacementOptions(failedSerial);
+  document.querySelector("#replace-dialog").showModal();
+}
 
 async function filterParts() {
-  const q = document.querySelector("#part-search")?.value.trim() || ""; const criticality = document.querySelector("#criticality-filter")?.value || ""; const bucket = document.querySelector("#bucket-filter")?.value || "";
-  const rows = await api(`/api/parts?${new URLSearchParams({ q, criticality, bucket })}`); renderParts({ q, criticality, bucket, rows });
+  const params = new URLSearchParams(state.partFilters);
+  state.partRows = await api(`/api/parts?${params}`);
+  renderParts();
+}
+
+async function filterRobots() {
+  const params = new URLSearchParams(state.robotFilters);
+  state.robotRows = await api(`/api/robots?${params}`);
+  renderRobots();
 }
 
 document.addEventListener("click", async (event) => {
-  const nav = event.target.closest("[data-view]"); if (nav) { state.view = nav.dataset.view; history.replaceState({}, "", `#${state.view}`); render(); return; }
-  const close = event.target.closest("[data-close]"); if (close) { document.querySelector(`#${close.dataset.close}`).close(); return; }
-  const kit = event.target.closest("[data-kit]"); if (kit) return openKit(kit.dataset.kit);
-  const part = event.target.closest("[data-part]"); if (part) return openPart(part.dataset.part);
-  if (["scan-kit", "pack-kit-button", "movement-pack"].includes(event.target.id)) return openPack();
-  if (["replace-part", "movement-replace"].includes(event.target.id)) return openReplace();
-  if (event.target.id === "kit-pack") { document.querySelector("#kit-dialog").close(); return openPack(event.target.dataset.kitId); }
+  const nav = event.target.closest("[data-view]");
+  if (nav) {
+    state.view = nav.dataset.view;
+    history.replaceState({}, "", `#${state.view}`);
+    render();
+    return;
+  }
+  const close = event.target.closest("[data-close]");
+  if (close) {
+    document.querySelector(`#${close.dataset.close}`).close();
+    return;
+  }
+  const transfer = event.target.closest("[data-open-transfer]");
+  if (transfer) {
+    if (detailDialog.open) detailDialog.close();
+    openTransfer({ partId: transfer.dataset.partId || "", from: transfer.dataset.from || "HQ", to: transfer.dataset.to || (transfer.dataset.from === "HQ" ? "SITE-03" : "HQ") });
+    return;
+  }
+  const replacement = event.target.closest("[data-open-replace]");
+  if (replacement) {
+    if (detailDialog.open) detailDialog.close();
+    openReplace(replacement.dataset.robotId || "", replacement.dataset.failedSerial || "");
+    return;
+  }
+  const locationItem = event.target.closest("[data-location]");
+  if (locationItem) return openLocation(locationItem.dataset.location);
+  const part = event.target.closest("[data-part]");
+  if (part) return openPart(part.dataset.part);
+  const robot = event.target.closest("[data-robot]");
+  if (robot) return openRobot(robot.dataset.robot);
+  if (event.target.id === "move-stock") return openTransfer();
+  if (event.target.id === "replace-part") return openReplace();
 });
 
-let searchTimer;
-document.addEventListener("input", (event) => { if (event.target.id === "part-search") { clearTimeout(searchTimer); searchTimer = setTimeout(filterParts, 180); } });
+let partSearchTimer;
+let robotSearchTimer;
+document.addEventListener("input", (event) => {
+  if (event.target.id === "part-search") {
+    state.partFilters.q = event.target.value.trim();
+    window.clearTimeout(partSearchTimer);
+    partSearchTimer = window.setTimeout(filterParts, 180);
+  }
+  if (event.target.id === "robot-search") {
+    state.robotFilters.q = event.target.value.trim();
+    window.clearTimeout(robotSearchTimer);
+    robotSearchTimer = window.setTimeout(filterRobots, 180);
+  }
+});
+
 document.addEventListener("change", (event) => {
-  if (["criticality-filter", "bucket-filter"].includes(event.target.id)) filterParts();
-  if (event.target.id === "replace-robot") updateSerialOptions(event.target.value);
-  if (event.target.id === "failed-serial") updateSerialOptions(document.querySelector("#replace-robot").value, event.target.value);
+  if (event.target.id === "criticality-filter") { state.partFilters.criticality = event.target.value; filterParts(); }
+  if (event.target.id === "risk-filter") { state.partFilters.risk = event.target.value; filterParts(); }
+  if (event.target.id === "robot-site-filter") { state.robotFilters.site_id = event.target.value; filterRobots(); }
+  if (["transfer-part", "transfer-from"].includes(event.target.id)) updateTransferFields();
+  if (event.target.id === "replace-robot") updateReplacementOptions();
+  if (event.target.id === "failed-serial") updateReplacementOptions(event.target.value);
 });
 
-document.querySelector("#pack-form").addEventListener("submit", async (event) => {
-  event.preventDefault(); const form = event.currentTarget; const error = document.querySelector("#pack-error"); const submit = form.querySelector("button[type=submit]"); error.textContent = ""; submit.disabled = true;
-  try { const body = Object.fromEntries(new FormData(form)); await api("/api/kit-stock", { method: "POST", body: JSON.stringify(body) }); document.querySelector("#pack-dialog").close(); await refresh(); populateForms(); render(); showToast(`${body.part_id} moved successfully`); }
-  catch (failure) { error.textContent = failure.message; } finally { submit.disabled = false; }
+document.querySelector("#transfer-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const error = document.querySelector("#transfer-error");
+  const submit = form.querySelector("button[type=submit]");
+  error.textContent = "";
+  submit.disabled = true;
+  try {
+    const body = Object.fromEntries(new FormData(form));
+    if (!body.serial_no) delete body.serial_no;
+    const result = await api("/api/transfers", { method: "POST", body: JSON.stringify(body) });
+    document.querySelector("#transfer-dialog").close();
+    await refresh();
+    populateForms();
+    render();
+    showToast(`Movement recorded: ${result.part_id} to ${result.to_location}`);
+    await openLocation(result.to_location);
+  } catch (failure) {
+    error.textContent = failure.message;
+  } finally {
+    submit.disabled = false;
+  }
 });
 
 document.querySelector("#replace-form").addEventListener("submit", async (event) => {
-  event.preventDefault(); const form = event.currentTarget; const error = document.querySelector("#replace-error"); const submit = form.querySelector("button[type=submit]"); error.textContent = ""; submit.disabled = true;
-  try { const body = Object.fromEntries(new FormData(form)); const result = await api("/api/replace-failed", { method: "POST", body: JSON.stringify(body) }); document.querySelector("#replace-dialog").close(); await refresh(); populateForms(); render(); showToast(`${result.failed_serial} quarantined · ${result.incident_ref}`); }
-  catch (failure) { error.textContent = failure.message; } finally { submit.disabled = false; }
+  event.preventDefault();
+  const form = event.currentTarget;
+  const error = document.querySelector("#replace-error");
+  const submit = form.querySelector("button[type=submit]");
+  error.textContent = "";
+  submit.disabled = true;
+  try {
+    const body = Object.fromEntries(new FormData(form));
+    const result = await api("/api/replace-failed", { method: "POST", body: JSON.stringify(body) });
+    document.querySelector("#replace-dialog").close();
+    await refresh();
+    populateForms();
+    render();
+    showToast(`Replacement recorded: ${result.incident_ref}`);
+    await openRobot(result.robot_id, result);
+  } catch (failure) {
+    error.textContent = failure.message;
+  } finally {
+    submit.disabled = false;
+  }
 });
 
-window.addEventListener("hashchange", () => { const view = location.hash.slice(1); if (["overview", "kits", "parts", "movements"].includes(view)) { state.view = view; render(); } });
-const initial = location.hash.slice(1); if (["overview", "kits", "parts", "movements"].includes(initial)) state.view = initial;
+document.addEventListener("keydown", (event) => {
+  if (!["Enter", " "].includes(event.key)) return;
+  const row = event.target.closest("tr[data-part], tr[data-robot]");
+  if (!row) return;
+  event.preventDefault();
+  if (row.dataset.part) openPart(row.dataset.part);
+  if (row.dataset.robot) openRobot(row.dataset.robot);
+});
+
+window.addEventListener("hashchange", () => {
+  const view = location.hash.slice(1);
+  if (validViews.includes(view)) {
+    state.view = view;
+    render();
+  }
+});
+
+const initialView = location.hash.slice(1);
+if (validViews.includes(initialView)) state.view = initialView;
 init();

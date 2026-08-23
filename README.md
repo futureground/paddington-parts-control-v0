@@ -1,12 +1,20 @@
-# Paddington Parts Control v0
+# Paddington Parts Control
 
-A field-kit-first prototype for controlling the small set of parts that can materially affect robot deployments.
+A location-first inventory prototype for 100 identical robots distributed evenly across five customer sites.
 
-It intentionally starts with 24 example part revisions, not every screw in the building. The seed data must be replaced with a physical count and an Engineering-approved controlled-parts list before operational cutover.
+The demo starts from five operational questions:
+
+1. What controlled parts do we have?
+2. Where are they?
+3. Which site or robot are they assigned to?
+4. What are we about to run out of?
+5. Which components fail most often?
+
+It deliberately tracks 13 operational part types rather than every consumable in the business.
 
 ## Run
 
-Requires Node.js 22.5 or later.
+Node.js 22.5 or later is required.
 
 ```bash
 npm install
@@ -15,25 +23,30 @@ npm start
 
 Open [http://127.0.0.1:3210](http://127.0.0.1:3210).
 
-## Vercel demo deployment
-
-The server exports an Express application that Vercel runs as a single Node.js Function. Vercel serves the files in `public/` from its CDN and uses a SQLite database in writable `/tmp` for the interactive demo.
-
-Because `/tmp` is scratch storage, changes made to a Vercel deployment can reset on a cold start and are not guaranteed to be shared across function instances. This is suitable for demonstrating the workflows, not for operational inventory. Connect a persistent Postgres database before production use.
-
 ## What the prototype demonstrates
 
-- Part master with criticality, revision, supplier lead time, cost, compatibility and reorder point
-- Separate Engineering/prototype and Deployment spares buckets
-- Explicit Failed/Quarantine/RMA location
-- Quantity balances by physical location
-- Selective serialized-component tracking
-- Robot-version BOM records
-- Field-kit readiness gates based on required A-critical parts
-- Two-scan-style kit checkout and return workflow
-- Failed-part replacement that quarantines the old serial, installs the compatible spare and records an incident
-- Founder dashboard limited to the operational metrics in the brief
-- QR links for kits, parts and robots
+- One company-wide minimum and one location minimum for every controlled part
+- Available-stock balances across HQ and five customer sites
+- 100 identical robots, with 20 assigned to each site
+- Quantity tracking for ordinary stock
+- Serial tracking for selected important or expensive components
+- Robot assignments for installed serial-tracked components
+- A separate failed-parts quarantine that is excluded from available stock
+- A validated HQ and site transfer workflow
+- A same-site failed-component replacement transaction
+- Linked failed-removal and replacement-installation audit records
+- Top failed components based on recorded events
+- QR deep links for locations, parts and robots
+
+## Core rules
+
+- Available stock includes usable spares at HQ and the five sites only.
+- Installed and quarantined components are not available spares.
+- Internal transfers change location balances but not the company total.
+- A serial-tracked component moves one unit at a time.
+- A replacement must already be available at the robot's current site.
+- A failed component is moved to quarantine in the same transaction that installs its replacement.
+- Failure counts are event counts, not reliability rates.
 
 ## Verify
 
@@ -41,16 +54,22 @@ Because `/tmp` is scratch storage, changes made to a Vercel deployment can reset
 npm test
 ```
 
-The tests cover the blocked KIT-02 readiness gate, packing its missing A-critical depth sensor, failed motor replacement on PDR-017, quarantine, preserved incident history, hardware-revision incompatibility and QR generation.
+The integration suite covers the clean seed, the 20-robot site allocation, company and location minimums, serialized transfers, invalid transfers, same-site replacement enforcement, quarantine, linked incidents, failure ranking and QR generation.
 
-## Before cutover
+See [DEMO_GUIDE.md](DEMO_GUIDE.md) for the presentation walkthrough and anticipated discussion questions.
 
-1. Walk the shelves, workshop, robot builds, engineer backpacks and field kits.
-2. Replace all example parts, costs, suppliers and kit requirements with physical reality.
-3. Decide which 20-30 parts require control and which genuinely need serial tracking.
-4. Pilot with one or two engineers and remove unnecessary fields.
-5. Print and test QR labels on bins, field kits, major serialized parts and robots.
-6. Reconcile every controlled quantity with a physical count.
-7. Set a cutover date and make the inherited spreadsheet read-only.
+## Demo deployment
 
-Set `INVENTORY_DB_PATH` to use a separate database file for testing or backup rotation. Run with `HOST=0.0.0.0` only on a trusted private network. Authentication is intentionally out of scope for this starting prototype.
+The Express application can run as a Vercel Node.js Function. Static frontend files are served from `public/`.
+
+Vercel uses writable scratch storage for the SQLite demo database. Changes may reset on a cold start and may not be shared between function instances. This is suitable for a demonstration, not operational inventory. Production use requires persistent storage, authentication and role-based permissions.
+
+## Before operational use
+
+1. Agree the controlled-parts list with Engineering and Operations.
+2. Replace every example supplier, lead time and minimum level with real data.
+3. Physically count all controlled stock at HQ and the five sites.
+4. Decide exactly which part types require serial tracking.
+5. Pilot the move and replacement workflows with field engineers.
+6. Print and test QR labels on bins, important parts and robots.
+7. Add persistent storage, authentication, backups and an exception process for missed scans.

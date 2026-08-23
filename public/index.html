@@ -3,64 +3,92 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#17222b" />
+    <meta name="theme-color" content="#102431" />
     <title>Paddington Parts Control</title>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
     <div class="shell">
       <aside class="sidebar">
-        <a class="brand" href="#overview"><span class="brand-mark">P</span><span><strong>Parts Control</strong><small>Deployment inventory v0</small></span></a>
+        <a class="brand" href="#overview" aria-label="Paddington Parts Control overview">
+          <span class="brand-mark">P</span>
+          <span><strong>Parts Control</strong><small>Fleet inventory</small></span>
+        </a>
         <nav aria-label="Primary navigation">
           <button class="nav-item is-active" data-view="overview">Overview</button>
-          <button class="nav-item" data-view="kits">Field kits</button>
+          <button class="nav-item" data-view="locations">Locations</button>
           <button class="nav-item" data-view="parts">Parts</button>
+          <button class="nav-item" data-view="robots">Robots</button>
           <button class="nav-item" data-view="movements">Movements</button>
         </nav>
-        <div class="cutover"><strong>Prototype data</strong><span>Validate parts and counts with Engineering before cutover.</span></div>
+        <div class="cutover"><strong>Prototype data</strong><span>Validate physical counts and minimum levels before operational use.</span></div>
       </aside>
+
       <div class="workspace">
         <header class="topbar">
-          <div><p class="eyebrow">Physical operations</p><h1 id="page-title">Critical inventory</h1></div>
-          <div class="top-actions"><button class="button button-secondary" id="replace-part">Replace failed part</button><button class="button button-primary" id="scan-kit">Scan field kit</button></div>
+          <div><p class="kicker">Physical operations</p><h1 id="page-title">Inventory overview</h1></div>
+          <div class="top-actions">
+            <button class="button button-secondary" id="replace-part">Replace failed component</button>
+            <button class="button button-primary" id="move-stock">Move stock</button>
+          </div>
         </header>
-        <main id="app" aria-live="polite"><div class="loading"><span></span><span></span><span></span></div></main>
+        <main id="app" aria-live="polite">
+          <section class="loading" aria-label="Loading inventory">
+            <span></span><span></span><span></span>
+          </section>
+        </main>
       </div>
     </div>
 
-    <dialog id="kit-dialog" class="dialog dialog-wide"><div id="kit-detail"></div></dialog>
-    <dialog id="part-dialog" class="dialog dialog-wide"><div id="part-detail"></div></dialog>
-    <dialog id="pack-dialog" class="dialog">
-      <form id="pack-form">
-        <div class="dialog-head"><div><p class="eyebrow">Two-scan workflow</p><h2>Move kit stock</h2></div><button type="button" class="close" data-close="pack-dialog">×</button></div>
-        <div class="form-grid">
-          <label class="field full">Field kit<select name="kit_id" id="pack-kit" required></select></label>
-          <label class="field full">Part<select name="part_id" id="pack-part" required></select></label>
-          <label class="field">Direction<select name="direction"><option value="pack">HQ → field kit</option><option value="return">Field kit → HQ</option></select></label>
-          <label class="field">Quantity<input name="quantity" type="number" min="1" value="1" required /></label>
-          <label class="field full">Person<input name="person" value="Field Operator" required /></label>
-          <label class="field full">Reason<input name="reason" value="Field kit preparation" required /></label>
+    <dialog id="detail-dialog" class="dialog dialog-wide"><div id="detail-content"></div></dialog>
+
+    <dialog id="transfer-dialog" class="dialog">
+      <form id="transfer-form">
+        <div class="dialog-head">
+          <div><p class="kicker">Recorded movement</p><h2>Move stock</h2></div>
+          <button type="button" class="close" data-close="transfer-dialog" aria-label="Close transfer form">×</button>
         </div>
-        <p class="form-error" id="pack-error" role="alert"></p>
-        <div class="dialog-actions"><button type="button" class="button button-secondary" data-close="pack-dialog">Cancel</button><button class="button button-primary" type="submit">Confirm movement</button></div>
+        <p class="form-intro">Move a spare between HQ and a customer site. Serial-tracked components move one at a time.</p>
+        <div class="form-grid">
+          <label class="field full">Part<select name="part_id" id="transfer-part" required></select></label>
+          <label class="field">From<select name="from_location" id="transfer-from" required></select></label>
+          <label class="field">To<select name="to_location" id="transfer-to" required></select></label>
+          <label class="field full" id="transfer-serial-field" hidden>Serial number<select name="serial_no" id="transfer-serial"></select><small>Only available serials at the source are shown.</small></label>
+          <label class="field">Quantity<input name="quantity" id="transfer-quantity" type="number" min="1" value="1" required /></label>
+          <label class="field">Person<input name="person" value="Field Operator" autocomplete="name" required /></label>
+          <label class="field full">Reason<input name="reason" value="Site stock replenishment" required /></label>
+        </div>
+        <p class="form-error" id="transfer-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" class="button button-secondary" data-close="transfer-dialog">Cancel</button>
+          <button class="button button-primary" type="submit">Confirm movement</button>
+        </div>
       </form>
     </dialog>
 
     <dialog id="replace-dialog" class="dialog">
       <form id="replace-form">
-        <div class="dialog-head"><div><p class="eyebrow">Failed parts go to quarantine</p><h2>Replace failed component</h2></div><button type="button" class="close" data-close="replace-dialog">×</button></div>
+        <div class="dialog-head">
+          <div><p class="kicker">Failed parts go to quarantine</p><h2>Replace failed component</h2></div>
+          <button type="button" class="close" data-close="replace-dialog" aria-label="Close replacement form">×</button>
+        </div>
+        <p class="form-intro">The replacement must already be available at the robot's site.</p>
         <div class="form-grid">
           <label class="field full">Robot<select name="robot_id" id="replace-robot" required></select></label>
           <label class="field full">Failed serial number<select name="failed_serial" id="failed-serial" required></select></label>
-          <label class="field full">Replacement serial number<select name="replacement_serial" id="replacement-serial" required></select></label>
-          <label class="field full">Failure symptom<input name="symptom" placeholder="What did the robot do?" required /></label>
-          <label class="field full">Person<input name="person" value="Field Operator" required /></label>
-          <label class="field full">Reason<input name="reason" value="Field replacement" required /></label>
+          <label class="field full">Replacement serial number<select name="replacement_serial" id="replacement-serial" required></select><small id="replacement-help">Choose the failed component first.</small></label>
+          <label class="field full">Failure symptom<input name="symptom" placeholder="For example: motor temperature warning" required /></label>
+          <label class="field">Person<input name="person" value="Field Operator" autocomplete="name" required /></label>
+          <label class="field">Reason<input name="reason" value="Customer-site repair" required /></label>
         </div>
         <p class="form-error" id="replace-error" role="alert"></p>
-        <div class="dialog-actions"><button type="button" class="button button-secondary" data-close="replace-dialog">Cancel</button><button class="button button-danger" type="submit">Quarantine and replace</button></div>
+        <div class="dialog-actions">
+          <button type="button" class="button button-secondary" data-close="replace-dialog">Cancel</button>
+          <button class="button button-danger" type="submit">Quarantine and replace</button>
+        </div>
       </form>
     </dialog>
+
     <div id="toast" class="toast" role="status"></div>
     <script type="module" src="/app.js"></script>
   </body>

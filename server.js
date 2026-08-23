@@ -2,7 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import QRCode from "qrcode";
-import { BUCKETS, CRITICALITIES, InventoryStore, MOVEMENT_ACTIONS, ValidationError } from "./lib/store.js";
+import { CRITICALITIES, InventoryStore, MOVEMENT_ACTIONS, STOCK_LOCATION_IDS, ValidationError } from "./lib/store.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(here, "public");
@@ -22,25 +22,35 @@ export function createApp({ dbPath = path.join(here, "data", "inventory.db") } =
 
   app.get("/api/config", (request, response) => response.json({
     criticalities: CRITICALITIES,
-    buckets: BUCKETS,
     movement_actions: MOVEMENT_ACTIONS,
+    stock_locations: STOCK_LOCATION_IDS,
     persistence: process.env.VERCEL ? "ephemeral-demo" : "local-sqlite",
   }));
   app.get("/api/dashboard", (request, response) => response.json(store.getDashboard()));
   app.get("/api/parts", (request, response) => response.json(store.getParts(request.query)));
   app.get("/api/parts/:partId", (request, response) => response.json(store.getPart(request.params.partId)));
   app.get("/api/locations", (request, response) => response.json(store.getLocations()));
-  app.get("/api/robots", (request, response) => response.json(store.getRobots()));
+  app.get("/api/locations/:locationId", (request, response) => response.json(store.getLocation(request.params.locationId.toUpperCase())));
+  app.get("/api/robots", (request, response) => response.json(store.getRobots(request.query)));
+  app.get("/api/robots/:robotId", (request, response) => response.json(store.getRobot(request.params.robotId.toUpperCase())));
   app.get("/api/serials", (request, response) => response.json(store.getSerials()));
-  app.get("/api/kits", (request, response) => response.json(store.getKits()));
-  app.get("/api/kits/:kitId", (request, response) => response.json(store.getKit(request.params.kitId.toUpperCase())));
   app.get("/api/movements", (request, response) => response.json(store.getMovements(request.query.limit)));
-  app.post("/api/kit-stock", (request, response) => response.status(201).json(store.moveKitStock(request.body)));
+  app.post("/api/transfers", (request, response) => response.status(201).json(store.transferStock(request.body)));
   app.post("/api/replace-failed", (request, response) => response.status(201).json(store.replaceFailed(request.body)));
   app.get("/api/qr.png", route(async (request, response) => {
-    const entity = request.query.entity; const id = request.query.id;
+    const entity = String(request.query.entity || "").toLowerCase();
+    const id = String(request.query.id || "").toUpperCase();
     if (!entity || !id) throw new ValidationError("entity and id are required");
-    const query = entity === "kit" ? `?kit=${encodeURIComponent(id)}` : entity === "part" ? `?part=${encodeURIComponent(id)}` : `?action=replace&robot=${encodeURIComponent(id)}`;
+    const queryByEntity = {
+      location: `?location=${encodeURIComponent(id)}`,
+      part: `?part=${encodeURIComponent(id)}`,
+      robot: `?robot=${encodeURIComponent(id)}`,
+    };
+    if (!queryByEntity[entity]) throw new ValidationError("entity must be location, part or robot");
+    if (entity === "location") store.getLocation(id);
+    if (entity === "part") store.getPart(id);
+    if (entity === "robot") store.getRobot(id);
+    const query = queryByEntity[entity];
     const target = `${request.protocol}://${request.get("host")}/${query}`;
     const buffer = await QRCode.toBuffer(target, { type: "png", width: 360, margin: 2, errorCorrectionLevel: "M" });
     response.set({ "content-type": "image/png", "cache-control": "no-store" }).send(buffer);
